@@ -1030,13 +1030,30 @@ namespace WinMan.Windows
             }
         }
 
-        private (Point? minSize, Point? maxSize) GetMinMaxSizeCached()
+        /// <summary>
+        /// Min/max track size only depends on the window's DPI, style and show state, not on its
+        /// position. Keying the cache on those (all cheap, in-process reads) instead of on every
+        /// location change avoids a cross-process WM_GETMINMAXINFO round trip per window per layout
+        /// pass, which dominated layout time during drags.
+        /// </summary>
+        private long GetMinMaxKey()
         {
-            bool outdated;
+            long dpi = GetDpiForWindow(new(m_hwnd));
+            long style = (uint)GetStyle();
+            long state;
             lock (m_syncRoot)
             {
-                outdated = m_cachedMinMaxSize.Revision != m_revision;
-                if (!outdated)
+                state = (long)m_state;
+            }
+            return (1L << 62) | (style << 24) | ((state & 0xFF) << 16) | (dpi & 0xFFFF);
+        }
+
+        private (Point? minSize, Point? maxSize) GetMinMaxSizeCached()
+        {
+            long key = GetMinMaxKey();
+            lock (m_syncRoot)
+            {
+                if (m_cachedMinMaxSize.Revision == key)
                 {
                     return m_cachedMinMaxSize.Value;
                 }
@@ -1045,7 +1062,7 @@ namespace WinMan.Windows
             var fresh = GetMinMaxSize();
             lock (m_syncRoot)
             {
-                m_cachedMinMaxSize.Revision = m_revision;
+                m_cachedMinMaxSize.Revision = key;
                 m_cachedMinMaxSize.Value = fresh;
             }
             return fresh;
@@ -1068,7 +1085,10 @@ namespace WinMan.Windows
         {
             lock (m_syncRoot)
             {
-                if (m_cachedCanAccess.Revision != m_revision)
+                // A window belongs to one process for its lifetime, so once the process is accessible
+                // it stays accessible: skip the OpenProcess probe on every later location change.
+                // A failed probe is retried on the next revision (the process may still be starting).
+                if (!m_cachedCanAccess.Value && m_cachedCanAccess.Revision != m_revision)
                 {
                     m_cachedCanAccess.Revision = m_revision;
                     m_cachedCanAccess.Value = ProbeAccess();
