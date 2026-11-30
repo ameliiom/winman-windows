@@ -562,6 +562,8 @@ namespace WinMan.Windows
             m_displayManager!.OnDisplayChange();
         }
 
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte> m_pendingPositionChanges = new();
+
         private int m_onTimerWatchQueued = 0;
         private void OnTimerWatch()
         {
@@ -690,15 +692,21 @@ namespace WinMan.Windows
                     break;
 
                 case EVENT_OBJECT_LOCATIONCHANGE:
-                    // A window's position or size changed.
-                    void OnPositionChanged()
+                    // A window's position or size changed. The handler reads the live rectangle, so one
+                    // queued run per window is enough: without coalescing, a fast drag queues hundreds of
+                    // stale events and every listener trails the mouse until the backlog drains.
+                    if (m_pendingPositionChanges.TryAdd(hwnd, 0))
                     {
-                        if (m_windowSet.TryGetValue(hwnd, out var window) && window.WindowObject != null)
+                        void OnPositionChanged()
                         {
-                            window.WindowObject.OnPositionChanged();
+                            m_pendingPositionChanges.TryRemove(hwnd, out _);
+                            if (m_windowSet.TryGetValue(hwnd, out var window) && window.WindowObject != null)
+                            {
+                                window.WindowObject.OnPositionChanged();
+                            }
                         }
+                        m_processingLoop.InvokeAsync(OnPositionChanged);
                     }
-                    m_processingLoop.InvokeAsync(OnPositionChanged);
                     break;
 
                 case EVENT_OBJECT_SHOW:
